@@ -1,0 +1,13 @@
+{
+  "input_path": "data/TinyStoriesV2-GPT4-train.txt",
+  "vocab_size": 10000,
+  "num_merges": 9743,
+  "training_time_seconds": 81.9,
+  "peak_memory_gb": 7.96,
+  "longest_token": {
+    "id": 7159,
+    "byte_length": 15,
+    "bytes_repr": "b' accomplishment'",
+    "text": " accomplishment"
+  }
+}

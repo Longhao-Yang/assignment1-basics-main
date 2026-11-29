@@ -1,0 +1,491 @@
+<?xml version="1.0" standalone="no"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg version="1.1" width="1200" height="314" onload="init(evt)" viewBox="0 0 1200 314" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:fg="http://github.com/jonhoo/inferno"><!--Flame graph stack visualization. See https://github.com/brendangregg/FlameGraph for latest version, and http://www.brendangregg.com/flamegraphs.html for examples.--><!--NOTES: --><defs><linearGradient id="background" y1="0" y2="1" x1="0" x2="0"><stop stop-color="#eeeeee" offset="5%"/><stop stop-color="#eeeeb0" offset="95%"/></linearGradient></defs><style type="text/css">
+text { font-family:monospace; font-size:12px }
+#title { text-anchor:middle; font-size:17px; }
+#matched { text-anchor:end; }
+#search { text-anchor:end; opacity:0.1; cursor:pointer; }
+#search:hover, #search.show { opacity:1; }
+#subtitle { text-anchor:middle; font-color:rgb(160,160,160); }
+#unzoom { cursor:pointer; }
+#frames > *:hover { stroke:black; stroke-width:0.5; cursor:pointer; }
+.hide { display:none; }
+.parent { opacity:0.5; }
+</style><script type="text/ecmascript"><![CDATA[
+        var nametype = 'Function:';
+        var fontsize = 12;
+        var fontwidth = 0.59;
+        var xpad = 10;
+        var inverted = true;
+        var searchcolor = 'rgb(230,0,230)';
+        var fluiddrawing = true;
+        var truncate_text_right = false;
+    ]]><![CDATA["use strict";
+var details, searchbtn, unzoombtn, matchedtxt, svg, searching, frames, known_font_width;
+function init(evt) {
+    details = document.getElementById("details").firstChild;
+    searchbtn = document.getElementById("search");
+    unzoombtn = document.getElementById("unzoom");
+    matchedtxt = document.getElementById("matched");
+    svg = document.getElementsByTagName("svg")[0];
+    frames = document.getElementById("frames");
+    known_font_width = get_monospace_width(frames);
+    total_samples = parseInt(frames.attributes.total_samples.value);
+    searching = 0;
+
+    // Use GET parameters to restore a flamegraph's state.
+    var restore_state = function() {
+        var params = get_params();
+        if (params.x && params.y)
+            zoom(find_group(document.querySelector('[*|x="' + params.x + '"][y="' + params.y + '"]')));
+        if (params.s)
+            search(params.s);
+    };
+
+    if (fluiddrawing) {
+        // Make width dynamic so the SVG fits its parent's width.
+        svg.removeAttribute("width");
+        // Edge requires us to have a viewBox that gets updated with size changes.
+        var isEdge = /Edge\/\d./i.test(navigator.userAgent);
+        if (!isEdge) {
+            svg.removeAttribute("viewBox");
+        }
+        var update_for_width_change = function() {
+            if (isEdge) {
+                svg.attributes.viewBox.value = "0 0 " + svg.width.baseVal.value + " " + svg.height.baseVal.value;
+            }
+
+            // Keep consistent padding on left and right of frames container.
+            frames.attributes.width.value = svg.width.baseVal.value - xpad * 2;
+
+            // Text truncation needs to be adjusted for the current width.
+            update_text_for_elements(frames.children);
+
+            // Keep search elements at a fixed distance from right edge.
+            var svgWidth = svg.width.baseVal.value;
+            searchbtn.attributes.x.value = svgWidth - xpad;
+            matchedtxt.attributes.x.value = svgWidth - xpad;
+        };
+        window.addEventListener('resize', function() {
+            update_for_width_change();
+        });
+        // This needs to be done asynchronously for Safari to work.
+        setTimeout(function() {
+            unzoom();
+            update_for_width_change();
+            restore_state();
+        }, 0);
+    } else {
+        restore_state();
+    }
+}
+// event listeners
+window.addEventListener("click", function(e) {
+    var target = find_group(e.target);
+    if (target) {
+        if (target.nodeName == "a") {
+            if (e.ctrlKey === false) return;
+            e.preventDefault();
+        }
+        if (target.classList.contains("parent")) unzoom();
+        zoom(target);
+
+        // set parameters for zoom state
+        var el = target.querySelector("rect");
+        if (el && el.attributes && el.attributes.y && el.attributes["fg:x"]) {
+            var params = get_params()
+            params.x = el.attributes["fg:x"].value;
+            params.y = el.attributes.y.value;
+            history.replaceState(null, null, parse_params(params));
+        }
+    }
+    else if (e.target.id == "unzoom") {
+        unzoom();
+
+        // remove zoom state
+        var params = get_params();
+        if (params.x) delete params.x;
+        if (params.y) delete params.y;
+        history.replaceState(null, null, parse_params(params));
+    }
+    else if (e.target.id == "search") search_prompt();
+}, false)
+// mouse-over for info
+// show
+window.addEventListener("mouseover", function(e) {
+    var target = find_group(e.target);
+    if (target) details.nodeValue = nametype + " " + g_to_text(target);
+}, false)
+// clear
+window.addEventListener("mouseout", function(e) {
+    var target = find_group(e.target);
+    if (target) details.nodeValue = ' ';
+}, false)
+// ctrl-F for search
+window.addEventListener("keydown",function (e) {
+    if (e.keyCode === 114 || (e.ctrlKey && e.keyCode === 70)) {
+        e.preventDefault();
+        search_prompt();
+    }
+}, false)
+// functions
+function get_params() {
+    var params = {};
+    var paramsarr = window.location.search.substr(1).split('&');
+    for (var i = 0; i < paramsarr.length; ++i) {
+        var tmp = paramsarr[i].split("=");
+        if (!tmp[0] || !tmp[1]) continue;
+        params[tmp[0]]  = decodeURIComponent(tmp[1]);
+    }
+    return params;
+}
+function parse_params(params) {
+    var uri = "?";
+    for (var key in params) {
+        uri += key + '=' + encodeURIComponent(params[key]) + '&';
+    }
+    if (uri.slice(-1) == "&")
+        uri = uri.substring(0, uri.length - 1);
+    if (uri == '?')
+        uri = window.location.href.split('?')[0];
+    return uri;
+}
+function find_child(node, selector) {
+    var children = node.querySelectorAll(selector);
+    if (children.length) return children[0];
+    return;
+}
+function find_group(node) {
+    var parent = node.parentElement;
+    if (!parent) return;
+    if (parent.id == "frames") return node;
+    return find_group(parent);
+}
+function orig_save(e, attr, val) {
+    if (e.attributes["fg:orig_" + attr] != undefined) return;
+    if (e.attributes[attr] == undefined) return;
+    if (val == undefined) val = e.attributes[attr].value;
+    e.setAttribute("fg:orig_" + attr, val);
+}
+function orig_load(e, attr) {
+    if (e.attributes["fg:orig_"+attr] == undefined) return;
+    e.attributes[attr].value = e.attributes["fg:orig_" + attr].value;
+    e.removeAttribute("fg:orig_" + attr);
+}
+function g_to_text(e) {
+    var text = find_child(e, "title").firstChild.nodeValue;
+    return (text)
+}
+function g_to_func(e) {
+    var func = g_to_text(e);
+    // if there's any manipulation we want to do to the function
+    // name before it's searched, do it here before returning.
+    return (func);
+}
+function get_monospace_width(frames) {
+    // Given the id="frames" element, return the width of text characters if
+    // this is a monospace font, otherwise return 0.
+    text = find_child(frames.children[0], "text");
+    originalContent = text.textContent;
+    text.textContent = "!";
+    bangWidth = text.getComputedTextLength();
+    text.textContent = "W";
+    wWidth = text.getComputedTextLength();
+    text.textContent = originalContent;
+    if (bangWidth === wWidth) {
+        return bangWidth;
+    } else {
+        return 0;
+    }
+}
+function update_text_for_elements(elements) {
+    // In order to render quickly in the browser, you want to do one pass of
+    // reading attributes, and one pass of mutating attributes. See
+    // https://web.dev/avoid-large-complex-layouts-and-layout-thrashing/ for details.
+
+    // Fall back to inefficient calculation, if we're variable-width font.
+    // TODO This should be optimized somehow too.
+    if (known_font_width === 0) {
+        for (var i = 0; i < elements.length; i++) {
+            update_text(elements[i]);
+        }
+        return;
+    }
+
+    var textElemNewAttributes = [];
+    for (var i = 0; i < elements.length; i++) {
+        var e = elements[i];
+        var r = find_child(e, "rect");
+        var t = find_child(e, "text");
+        var w = parseFloat(r.attributes.width.value) * frames.attributes.width.value / 100 - 3;
+        var txt = find_child(e, "title").textContent.replace(/\([^(]*\)$/,"");
+        var newX = format_percent((parseFloat(r.attributes.x.value) + (100 * 3 / frames.attributes.width.value)));
+
+        // Smaller than this size won't fit anything
+        if (w < 2 * known_font_width) {
+            textElemNewAttributes.push([newX, ""]);
+            continue;
+        }
+
+        // Fit in full text width
+        if (txt.length * known_font_width < w) {
+            textElemNewAttributes.push([newX, txt]);
+            continue;
+        }
+
+        var substringLength = Math.floor(w / known_font_width) - 2;
+        if (truncate_text_right) {
+            // Truncate the right side of the text.
+            textElemNewAttributes.push([newX, txt.substring(0, substringLength) + ".."]);
+            continue;
+        } else {
+            // Truncate the left side of the text.
+            textElemNewAttributes.push([newX, ".." + txt.substring(txt.length - substringLength, txt.length)]);
+            continue;
+        }
+    }
+
+    console.assert(textElemNewAttributes.length === elements.length, "Resize failed, please file a bug at https://github.com/jonhoo/inferno/");
+
+    // Now that we know new textContent, set it all in one go so we don't refresh a bazillion times.
+    for (var i = 0; i < elements.length; i++) {
+        var e = elements[i];
+        var values = textElemNewAttributes[i];
+        var t = find_child(e, "text");
+        t.attributes.x.value = values[0];
+        t.textContent = values[1];
+    }
+}
+
+function update_text(e) {
+    var r = find_child(e, "rect");
+    var t = find_child(e, "text");
+    var w = parseFloat(r.attributes.width.value) * frames.attributes.width.value / 100 - 3;
+    var txt = find_child(e, "title").textContent.replace(/\([^(]*\)$/,"");
+    t.attributes.x.value = format_percent((parseFloat(r.attributes.x.value) + (100 * 3 / frames.attributes.width.value)));
+
+    // Smaller than this size won't fit anything
+    if (w < 2 * fontsize * fontwidth) {
+        t.textContent = "";
+        return;
+    }
+    t.textContent = txt;
+    // Fit in full text width
+    if (t.getComputedTextLength() < w)
+        return;
+    if (truncate_text_right) {
+        // Truncate the right side of the text.
+        for (var x = txt.length - 2; x > 0; x--) {
+            if (t.getSubStringLength(0, x + 2) <= w) {
+                t.textContent = txt.substring(0, x) + "..";
+                return;
+            }
+        }
+    } else {
+        // Truncate the left side of the text.
+        for (var x = 2; x < txt.length; x++) {
+            if (t.getSubStringLength(x - 2, txt.length) <= w) {
+                t.textContent = ".." + txt.substring(x, txt.length);
+                return;
+            }
+        }
+    }
+    t.textContent = "";
+}
+// zoom
+function zoom_reset(e) {
+    if (e.tagName == "rect") {
+        e.attributes.x.value = format_percent(100 * parseInt(e.attributes["fg:x"].value) / total_samples);
+        e.attributes.width.value = format_percent(100 * parseInt(e.attributes["fg:w"].value) / total_samples);
+    }
+    if (e.childNodes == undefined) return;
+    for(var i = 0, c = e.childNodes; i < c.length; i++) {
+        zoom_reset(c[i]);
+    }
+}
+function zoom_child(e, x, zoomed_width_samples) {
+    if (e.tagName == "text") {
+        var parent_x = parseFloat(find_child(e.parentNode, "rect[x]").attributes.x.value);
+        e.attributes.x.value = format_percent(parent_x + (100 * 3 / frames.attributes.width.value));
+    } else if (e.tagName == "rect") {
+        e.attributes.x.value = format_percent(100 * (parseInt(e.attributes["fg:x"].value) - x) / zoomed_width_samples);
+        e.attributes.width.value = format_percent(100 * parseInt(e.attributes["fg:w"].value) / zoomed_width_samples);
+    }
+    if (e.childNodes == undefined) return;
+    for(var i = 0, c = e.childNodes; i < c.length; i++) {
+        zoom_child(c[i], x, zoomed_width_samples);
+    }
+}
+function zoom_parent(e) {
+    if (e.attributes) {
+        if (e.attributes.x != undefined) {
+            e.attributes.x.value = "0.0%";
+        }
+        if (e.attributes.width != undefined) {
+            e.attributes.width.value = "100.0%";
+        }
+    }
+    if (e.childNodes == undefined) return;
+    for(var i = 0, c = e.childNodes; i < c.length; i++) {
+        zoom_parent(c[i]);
+    }
+}
+function zoom(node) {
+    var attr = find_child(node, "rect").attributes;
+    var width = parseInt(attr["fg:w"].value);
+    var xmin = parseInt(attr["fg:x"].value);
+    var xmax = xmin + width;
+    var ymin = parseFloat(attr.y.value);
+    unzoombtn.classList.remove("hide");
+    var el = frames.children;
+    var to_update_text = [];
+    for (var i = 0; i < el.length; i++) {
+        var e = el[i];
+        var a = find_child(e, "rect").attributes;
+        var ex = parseInt(a["fg:x"].value);
+        var ew = parseInt(a["fg:w"].value);
+        // Is it an ancestor
+        if (!inverted) {
+            var upstack = parseFloat(a.y.value) > ymin;
+        } else {
+            var upstack = parseFloat(a.y.value) < ymin;
+        }
+        if (upstack) {
+            // Direct ancestor
+            if (ex <= xmin && (ex+ew) >= xmax) {
+                e.classList.add("parent");
+                zoom_parent(e);
+                to_update_text.push(e);
+            }
+            // not in current path
+            else
+                e.classList.add("hide");
+        }
+        // Children maybe
+        else {
+            // no common path
+            if (ex < xmin || ex >= xmax) {
+                e.classList.add("hide");
+            }
+            else {
+                zoom_child(e, xmin, width);
+                to_update_text.push(e);
+            }
+        }
+    }
+    update_text_for_elements(to_update_text);
+}
+function unzoom() {
+    unzoombtn.classList.add("hide");
+    var el = frames.children;
+    for(var i = 0; i < el.length; i++) {
+        el[i].classList.remove("parent");
+        el[i].classList.remove("hide");
+        zoom_reset(el[i]);
+    }
+    update_text_for_elements(el);
+}
+// search
+function reset_search() {
+    var el = document.querySelectorAll("#frames rect");
+    for (var i = 0; i < el.length; i++) {
+        orig_load(el[i], "fill")
+    }
+    var params = get_params();
+    delete params.s;
+    history.replaceState(null, null, parse_params(params));
+}
+function search_prompt() {
+    if (!searching) {
+        var term = prompt("Enter a search term (regexp " +
+            "allowed, eg: ^ext4_)", "");
+        if (term != null) {
+            search(term)
+        }
+    } else {
+        reset_search();
+        searching = 0;
+        searchbtn.classList.remove("show");
+        searchbtn.firstChild.nodeValue = "Search"
+        matchedtxt.classList.add("hide");
+        matchedtxt.firstChild.nodeValue = ""
+    }
+}
+function search(term) {
+    var re = new RegExp(term);
+    var el = frames.children;
+    var matches = new Object();
+    var maxwidth = 0;
+    for (var i = 0; i < el.length; i++) {
+        var e = el[i];
+        // Skip over frames which are either not visible, or below the zoomed-to frame
+        if (e.classList.contains("hide") || e.classList.contains("parent")) {
+            continue;
+        }
+        var func = g_to_func(e);
+        var rect = find_child(e, "rect");
+        if (func == null || rect == null)
+            continue;
+        // Save max width. Only works as we have a root frame
+        var w = parseInt(rect.attributes["fg:w"].value);
+        if (w > maxwidth)
+            maxwidth = w;
+        if (func.match(re)) {
+            // highlight
+            var x = parseInt(rect.attributes["fg:x"].value);
+            orig_save(rect, "fill");
+            rect.attributes.fill.value = searchcolor;
+            // remember matches
+            if (matches[x] == undefined) {
+                matches[x] = w;
+            } else {
+                if (w > matches[x]) {
+                    // overwrite with parent
+                    matches[x] = w;
+                }
+            }
+            searching = 1;
+        }
+    }
+    if (!searching)
+        return;
+    var params = get_params();
+    params.s = term;
+    history.replaceState(null, null, parse_params(params));
+
+    searchbtn.classList.add("show");
+    searchbtn.firstChild.nodeValue = "Reset Search";
+    // calculate percent matched, excluding vertical overlap
+    var count = 0;
+    var lastx = -1;
+    var lastw = 0;
+    var keys = Array();
+    for (k in matches) {
+        if (matches.hasOwnProperty(k))
+            keys.push(k);
+    }
+    // sort the matched frames by their x location
+    // ascending, then width descending
+    keys.sort(function(a, b){
+        return a - b;
+    });
+    // Step through frames saving only the biggest bottom-up frames
+    // thanks to the sort order. This relies on the tree property
+    // where children are always smaller than their parents.
+    for (var k in keys) {
+        var x = parseInt(keys[k]);
+        var w = matches[keys[k]];
+        if (x >= lastx + lastw) {
+            count += w;
+            lastx = x;
+            lastw = w;
+        }
+    }
+    // display matched percent
+    matchedtxt.classList.remove("hide");
+    var pct = 100 * count / maxwidth;
+    if (pct != 100) pct = pct.toFixed(1);
+    matchedtxt.firstChild.nodeValue = "Matched: " + pct + "%";
+}
+function format_percent(n) {
+    return n.toFixed(4) + "%";
+}
+]]></script><rect x="0" y="0" width="100%" height="314" fill="url(#background)"/><text id="title" fill="rgb(0,0,0)" x="50.0000%" y="24.00">C:\Users\31467\.local\bin\py-spy.exe record -o profile.svg --subprocesses -- .venv\Scripts\python.exe -m cs336_basics.bpe_tokenize</text><text id="details" fill="rgb(0,0,0)" x="10" y="40.00"> </text><text id="unzoom" class="hide" fill="rgb(0,0,0)" x="10" y="24.00">Reset Zoom</text><text id="search" fill="rgb(0,0,0)" x="1190" y="24.00">Search</text><text id="matched" fill="rgb(0,0,0)" x="1190" y="303.00"> </text><svg id="frames" x="10" width="1180" total_samples="54072"><g><title>Process.children (psutil\__init__.py:978) (278 samples, 0.51%)</title><rect x="0.0185%" y="164" width="0.5141%" height="15" fill="rgb(227,0,7)" fg:x="10" fg:w="278"/><text x="0.2685%" y="174.50"></text></g><g><title>monitor_memory (cs336_basics\bpe_tokenize.py:180) (288 samples, 0.53%)</title><rect x="0.0018%" y="148" width="0.5326%" height="15" fill="rgb(217,0,24)" fg:x="1" fg:w="288"/><text x="0.2518%" y="158.50"></text></g><g><title>Process.memory_full_info (psutil\_pswindows.py:825) (2,800 samples, 5.18%)</title><rect x="0.5511%" y="196" width="5.1783%" height="15" fill="rgb(221,193,54)" fg:x="298" fg:w="2800"/><text x="0.8011%" y="206.50">Proces..</text></g><g><title>monitor_memory (cs336_basics\bpe_tokenize.py:184) (2,810 samples, 5.20%)</title><rect x="0.5345%" y="148" width="5.1968%" height="15" fill="rgb(248,212,6)" fg:x="289" fg:w="2810"/><text x="0.7845%" y="158.50">monito..</text></g><g><title>Process.memory_full_info (psutil\__init__.py:1154) (2,810 samples, 5.20%)</title><rect x="0.5345%" y="164" width="5.1968%" height="15" fill="rgb(208,68,35)" fg:x="289" fg:w="2810"/><text x="0.7845%" y="174.50">Proces..</text></g><g><title>wrap_exceptions.&lt;locals&gt;.wrapper (psutil\_pswindows.py:666) (2,810 samples, 5.20%)</title><rect x="0.5345%" y="180" width="5.1968%" height="15" fill="rgb(232,128,0)" fg:x="289" fg:w="2810"/><text x="0.7845%" y="190.50">wrap_e..</text></g><g><title>Thread.run (threading.py:989) (3,101 samples, 5.73%)</title><rect x="0.0018%" y="132" width="5.7349%" height="15" fill="rgb(207,160,47)" fg:x="1" fg:w="3101"/><text x="0.2518%" y="142.50">Thread...</text></g><g><title>Thread._bootstrap (threading.py:1009) (3,111 samples, 5.75%)</title><rect x="0.0018%" y="100" width="5.7534%" height="15" fill="rgb(228,23,34)" fg:x="1" fg:w="3111"/><text x="0.2518%" y="110.50">Thread...</text></g><g><title>Thread._bootstrap_inner (threading.py:1052) (3,111 samples, 5.75%)</title><rect x="0.0018%" y="116" width="5.7534%" height="15" fill="rgb(218,30,26)" fg:x="1" fg:w="3111"/><text x="0.2518%" y="126.50">Thread...</text></g><g><title>HeapItem.__lt__ (cs336_basics\bpe_tokenize.py:48) (143 samples, 0.26%)</title><rect x="6.6615%" y="164" width="0.2645%" height="15" fill="rgb(220,122,19)" fg:x="3602" fg:w="143"/><text x="6.9115%" y="174.50"></text></g><g><title>train_bpe (cs336_basics\bpe_tokenize.py:104) (681 samples, 1.26%)</title><rect x="5.8015%" y="148" width="1.2594%" height="15" fill="rgb(250,228,42)" fg:x="3137" fg:w="681"/><text x="6.0515%" y="158.50"></text></g><g><title>HeapItem.__lt__ (cs336_basics\bpe_tokenize.py:50) (56 samples, 0.10%)</title><rect x="6.9574%" y="164" width="0.1036%" height="15" fill="rgb(240,193,28)" fg:x="3762" fg:w="56"/><text x="7.2074%" y="174.50"></text></g><g><title>train_bpe (cs336_basics\bpe_tokenize.py:137) (111 samples, 0.21%)</title><rect x="7.2348%" y="148" width="0.2053%" height="15" fill="rgb(216,20,37)" fg:x="3912" fg:w="111"/><text x="7.4848%" y="158.50"></text></g><g><title>HeapItem.__init__ (cs336_basics\bpe_tokenize.py:43) (368 samples, 0.68%)</title><rect x="7.7489%" y="164" width="0.6806%" height="15" fill="rgb(206,188,39)" fg:x="4190" fg:w="368"/><text x="7.9989%" y="174.50"></text></g><g><title>train_bpe (cs336_basics\bpe_tokenize.py:153) (464 samples, 0.86%)</title><rect x="7.6084%" y="148" width="0.8581%" height="15" fill="rgb(217,207,13)" fg:x="4114" fg:w="464"/><text x="7.8584%" y="158.50"></text></g><g><title>_run_module_as_main (&lt;frozen runpy&gt;:198) (1,496 samples, 2.77%)</title><rect x="5.7553%" y="100" width="2.7667%" height="15" fill="rgb(231,73,38)" fg:x="3112" fg:w="1496"/><text x="6.0053%" y="110.50">_r..</text></g><g><title>_run_code (&lt;frozen runpy&gt;:88) (1,496 samples, 2.77%)</title><rect x="5.7553%" y="116" width="2.7667%" height="15" fill="rgb(225,20,46)" fg:x="3112" fg:w="1496"/><text x="6.0053%" y="126.50">_r..</text></g><g><title>&lt;module&gt; (cs336_basics\bpe_tokenize.py:202) (1,496 samples, 2.77%)</title><rect x="5.7553%" y="132" width="2.7667%" height="15" fill="rgb(210,31,41)" fg:x="3112" fg:w="1496"/><text x="6.0053%" y="142.50">&lt;m..</text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:23) (138 samples, 0.26%)</title><rect x="8.5775%" y="244" width="0.2552%" height="15" fill="rgb(221,200,47)" fg:x="4638" fg:w="138"/><text x="8.8275%" y="254.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:27) (86 samples, 0.16%)</title><rect x="8.8327%" y="244" width="0.1590%" height="15" fill="rgb(226,26,5)" fg:x="4776" fg:w="86"/><text x="9.0827%" y="254.50"></text></g><g><title>split (regex\_main.py:333) (85 samples, 0.16%)</title><rect x="8.8345%" y="260" width="0.1572%" height="15" fill="rgb(249,33,26)" fg:x="4777" fg:w="85"/><text x="9.0845%" y="270.50"></text></g><g><title>_compile (regex\_main.py:469) (77 samples, 0.14%)</title><rect x="16.3708%" y="276" width="0.1424%" height="15" fill="rgb(235,183,28)" fg:x="8852" fg:w="77"/><text x="16.6208%" y="286.50"></text></g><g><title>finditer (regex\_main.py:355) (230 samples, 0.43%)</title><rect x="16.2746%" y="260" width="0.4254%" height="15" fill="rgb(221,5,38)" fg:x="8800" fg:w="230"/><text x="16.5246%" y="270.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:31) (4,264 samples, 7.89%)</title><rect x="9.0010%" y="244" width="7.8858%" height="15" fill="rgb(247,18,42)" fg:x="4867" fg:w="4264"/><text x="9.2510%" y="254.50">process_chu..</text></g><g><title>finditer (regex\_main.py:356) (101 samples, 0.19%)</title><rect x="16.7000%" y="260" width="0.1868%" height="15" fill="rgb(241,131,45)" fg:x="9030" fg:w="101"/><text x="16.9500%" y="270.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:32) (462 samples, 0.85%)</title><rect x="16.8867%" y="244" width="0.8544%" height="15" fill="rgb(249,31,29)" fg:x="9131" fg:w="462"/><text x="17.1367%" y="254.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:33) (514 samples, 0.95%)</title><rect x="17.7412%" y="244" width="0.9506%" height="15" fill="rgb(225,111,53)" fg:x="9593" fg:w="514"/><text x="17.9912%" y="254.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:34) (684 samples, 1.26%)</title><rect x="18.6917%" y="244" width="1.2650%" height="15" fill="rgb(238,160,17)" fg:x="10107" fg:w="684"/><text x="18.9417%" y="254.50"></text></g><g><title>_process_worker (concurrent\futures\process.py:258) (6,164 samples, 11.40%)</title><rect x="8.5590%" y="212" width="11.3996%" height="15" fill="rgb(214,148,48)" fg:x="4628" fg:w="6164"/><text x="8.8090%" y="222.50">_process_worker (..</text></g><g><title>_process_chunk (concurrent\futures\process.py:207) (6,164 samples, 11.40%)</title><rect x="8.5590%" y="228" width="11.3996%" height="15" fill="rgb(232,36,49)" fg:x="4628" fg:w="6164"/><text x="8.8090%" y="238.50">_process_chunk (c..</text></g><g><title>process 12880:&quot;&quot;C:\Users\31467\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\python.exe&quot; &quot;-c&quot; &quot;from multiprocessing.spawn import spawn_main (6,185 samples, 11.44%)</title><rect x="8.5220%" y="100" width="11.4385%" height="15" fill="rgb(209,103,24)" fg:x="4608" fg:w="6185"/><text x="8.7720%" y="110.50">process 12880:&quot;&quot;C..</text></g><g><title> spawn_main(parent_pid=3704, pipe_handle=996)&quot; &quot;--multiprocessing-fork&quot;&quot; (6,185 samples, 11.44%)</title><rect x="8.5220%" y="116" width="11.4385%" height="15" fill="rgb(229,88,8)" fg:x="4608" fg:w="6185"/><text x="8.7720%" y="126.50"> spawn_main(paren..</text></g><g><title>&lt;module&gt; (&lt;string&gt;:1) (6,184 samples, 11.44%)</title><rect x="8.5238%" y="132" width="11.4366%" height="15" fill="rgb(213,181,19)" fg:x="4609" fg:w="6184"/><text x="8.7738%" y="142.50">&lt;module&gt; (&lt;string..</text></g><g><title>spawn_main (multiprocessing\spawn.py:122) (6,184 samples, 11.44%)</title><rect x="8.5238%" y="148" width="11.4366%" height="15" fill="rgb(254,191,54)" fg:x="4609" fg:w="6184"/><text x="8.7738%" y="158.50">spawn_main (multi..</text></g><g><title>_main (multiprocessing\spawn.py:135) (6,165 samples, 11.40%)</title><rect x="8.5590%" y="164" width="11.4015%" height="15" fill="rgb(241,83,37)" fg:x="4628" fg:w="6165"/><text x="8.8090%" y="174.50">_main (multiproce..</text></g><g><title>BaseProcess._bootstrap (multiprocessing\process.py:314) (6,165 samples, 11.40%)</title><rect x="8.5590%" y="180" width="11.4015%" height="15" fill="rgb(233,36,39)" fg:x="4628" fg:w="6165"/><text x="8.8090%" y="190.50">BaseProcess._boot..</text></g><g><title>BaseProcess.run (multiprocessing\process.py:108) (6,165 samples, 11.40%)</title><rect x="8.5590%" y="196" width="11.4015%" height="15" fill="rgb(226,3,54)" fg:x="4628" fg:w="6165"/><text x="8.8090%" y="206.50">BaseProcess.run (..</text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:23) (163 samples, 0.30%)</title><rect x="20.0178%" y="244" width="0.3014%" height="15" fill="rgb(245,192,40)" fg:x="10824" fg:w="163"/><text x="20.2678%" y="254.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:27) (87 samples, 0.16%)</title><rect x="20.3192%" y="244" width="0.1609%" height="15" fill="rgb(238,167,29)" fg:x="10987" fg:w="87"/><text x="20.5692%" y="254.50"></text></g><g><title>split (regex\_main.py:333) (87 samples, 0.16%)</title><rect x="20.3192%" y="260" width="0.1609%" height="15" fill="rgb(232,182,51)" fg:x="10987" fg:w="87"/><text x="20.5692%" y="270.50"></text></g><g><title>_compile (regex\_main.py:464) (58 samples, 0.11%)</title><rect x="27.6298%" y="276" width="0.1073%" height="15" fill="rgb(231,60,39)" fg:x="14940" fg:w="58"/><text x="27.8798%" y="286.50"></text></g><g><title>_compile (regex\_main.py:469) (55 samples, 0.10%)</title><rect x="27.7371%" y="276" width="0.1017%" height="15" fill="rgb(208,69,12)" fg:x="14998" fg:w="55"/><text x="27.9871%" y="286.50"></text></g><g><title>finditer (regex\_main.py:355) (250 samples, 0.46%)</title><rect x="27.5873%" y="260" width="0.4623%" height="15" fill="rgb(235,93,37)" fg:x="14917" fg:w="250"/><text x="27.8373%" y="270.50"></text></g><g><title>finditer (regex\_main.py:356) (111 samples, 0.21%)</title><rect x="28.0496%" y="260" width="0.2053%" height="15" fill="rgb(213,116,39)" fg:x="15167" fg:w="111"/><text x="28.2996%" y="270.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:31) (4,203 samples, 7.77%)</title><rect x="20.4838%" y="244" width="7.7730%" height="15" fill="rgb(222,207,29)" fg:x="11076" fg:w="4203"/><text x="20.7338%" y="254.50">process_chu..</text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:32) (453 samples, 0.84%)</title><rect x="28.2568%" y="244" width="0.8378%" height="15" fill="rgb(206,96,30)" fg:x="15279" fg:w="453"/><text x="28.5068%" y="254.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:33) (517 samples, 0.96%)</title><rect x="29.0945%" y="244" width="0.9561%" height="15" fill="rgb(218,138,4)" fg:x="15732" fg:w="517"/><text x="29.3445%" y="254.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:34) (745 samples, 1.38%)</title><rect x="30.0507%" y="244" width="1.3778%" height="15" fill="rgb(250,191,14)" fg:x="16249" fg:w="745"/><text x="30.3007%" y="254.50"></text></g><g><title>process 14748:&quot;&quot;C:\Users\31467\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\python.exe&quot; &quot;-c&quot; &quot;from multiprocessing.spawn import spawn_main (6,202 samples, 11.47%)</title><rect x="19.9604%" y="100" width="11.4699%" height="15" fill="rgb(239,60,40)" fg:x="10793" fg:w="6202"/><text x="20.2104%" y="110.50">process 14748:&quot;&quot;C..</text></g><g><title> spawn_main(parent_pid=3704, pipe_handle=888)&quot; &quot;--multiprocessing-fork&quot;&quot; (6,202 samples, 11.47%)</title><rect x="19.9604%" y="116" width="11.4699%" height="15" fill="rgb(206,27,48)" fg:x="10793" fg:w="6202"/><text x="20.2104%" y="126.50"> spawn_main(paren..</text></g><g><title>&lt;module&gt; (&lt;string&gt;:1) (6,202 samples, 11.47%)</title><rect x="19.9604%" y="132" width="11.4699%" height="15" fill="rgb(225,35,8)" fg:x="10793" fg:w="6202"/><text x="20.2104%" y="142.50">&lt;module&gt; (&lt;string..</text></g><g><title>spawn_main (multiprocessing\spawn.py:122) (6,202 samples, 11.47%)</title><rect x="19.9604%" y="148" width="11.4699%" height="15" fill="rgb(250,213,24)" fg:x="10793" fg:w="6202"/><text x="20.2104%" y="158.50">spawn_main (multi..</text></g><g><title>_main (multiprocessing\spawn.py:135) (6,186 samples, 11.44%)</title><rect x="19.9900%" y="164" width="11.4403%" height="15" fill="rgb(247,123,22)" fg:x="10809" fg:w="6186"/><text x="20.2400%" y="174.50">_main (multiproce..</text></g><g><title>BaseProcess._bootstrap (multiprocessing\process.py:314) (6,186 samples, 11.44%)</title><rect x="19.9900%" y="180" width="11.4403%" height="15" fill="rgb(231,138,38)" fg:x="10809" fg:w="6186"/><text x="20.2400%" y="190.50">BaseProcess._boot..</text></g><g><title>BaseProcess.run (multiprocessing\process.py:108) (6,186 samples, 11.44%)</title><rect x="19.9900%" y="196" width="11.4403%" height="15" fill="rgb(231,145,46)" fg:x="10809" fg:w="6186"/><text x="20.2400%" y="206.50">BaseProcess.run (..</text></g><g><title>_process_worker (concurrent\futures\process.py:258) (6,186 samples, 11.44%)</title><rect x="19.9900%" y="212" width="11.4403%" height="15" fill="rgb(251,118,11)" fg:x="10809" fg:w="6186"/><text x="20.2400%" y="222.50">_process_worker (..</text></g><g><title>_process_chunk (concurrent\futures\process.py:207) (6,186 samples, 11.44%)</title><rect x="19.9900%" y="228" width="11.4403%" height="15" fill="rgb(217,147,25)" fg:x="10809" fg:w="6186"/><text x="20.2400%" y="238.50">_process_chunk (c..</text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:23) (240 samples, 0.44%)</title><rect x="31.4913%" y="244" width="0.4439%" height="15" fill="rgb(247,81,37)" fg:x="17028" fg:w="240"/><text x="31.7413%" y="254.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:27) (63 samples, 0.12%)</title><rect x="31.9370%" y="244" width="0.1165%" height="15" fill="rgb(209,12,38)" fg:x="17269" fg:w="63"/><text x="32.1870%" y="254.50"></text></g><g><title>split (regex\_main.py:333) (63 samples, 0.12%)</title><rect x="31.9370%" y="260" width="0.1165%" height="15" fill="rgb(227,1,9)" fg:x="17269" fg:w="63"/><text x="32.1870%" y="270.50"></text></g><g><title>finditer (regex\_main.py:355) (227 samples, 0.42%)</title><rect x="38.7909%" y="260" width="0.4198%" height="15" fill="rgb(248,47,43)" fg:x="20975" fg:w="227"/><text x="39.0409%" y="270.50"></text></g><g><title>finditer (regex\_main.py:356) (71 samples, 0.13%)</title><rect x="39.2107%" y="260" width="0.1313%" height="15" fill="rgb(221,10,30)" fg:x="21202" fg:w="71"/><text x="39.4607%" y="270.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:31) (3,937 samples, 7.28%)</title><rect x="32.0628%" y="244" width="7.2810%" height="15" fill="rgb(210,229,1)" fg:x="17337" fg:w="3937"/><text x="32.3128%" y="254.50">process_ch..</text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:32) (375 samples, 0.69%)</title><rect x="39.3438%" y="244" width="0.6935%" height="15" fill="rgb(222,148,37)" fg:x="21274" fg:w="375"/><text x="39.5938%" y="254.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:33) (510 samples, 0.94%)</title><rect x="40.0374%" y="244" width="0.9432%" height="15" fill="rgb(234,67,33)" fg:x="21649" fg:w="510"/><text x="40.2874%" y="254.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:34) (671 samples, 1.24%)</title><rect x="40.9805%" y="244" width="1.2409%" height="15" fill="rgb(247,98,35)" fg:x="22159" fg:w="671"/><text x="41.2305%" y="254.50"></text></g><g><title>_process_worker (concurrent\futures\process.py:258) (5,820 samples, 10.76%)</title><rect x="31.4618%" y="212" width="10.7634%" height="15" fill="rgb(247,138,52)" fg:x="17012" fg:w="5820"/><text x="31.7118%" y="222.50">_process_worker ..</text></g><g><title>_process_chunk (concurrent\futures\process.py:207) (5,820 samples, 10.76%)</title><rect x="31.4618%" y="228" width="10.7634%" height="15" fill="rgb(213,79,30)" fg:x="17012" fg:w="5820"/><text x="31.7118%" y="238.50">_process_chunk (..</text></g><g><title>process 15976:&quot;&quot;C:\Users\31467\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\python.exe&quot; &quot;-c&quot; &quot;from multiprocessing.spawn import spawn_main (5,838 samples, 10.80%)</title><rect x="31.4303%" y="100" width="10.7967%" height="15" fill="rgb(246,177,23)" fg:x="16995" fg:w="5838"/><text x="31.6803%" y="110.50">process 15976:&quot;&quot;..</text></g><g><title> spawn_main(parent_pid=3704, pipe_handle=916)&quot; &quot;--multiprocessing-fork&quot;&quot; (5,838 samples, 10.80%)</title><rect x="31.4303%" y="116" width="10.7967%" height="15" fill="rgb(230,62,27)" fg:x="16995" fg:w="5838"/><text x="31.6803%" y="126.50"> spawn_main(pare..</text></g><g><title>&lt;module&gt; (&lt;string&gt;:1) (5,838 samples, 10.80%)</title><rect x="31.4303%" y="132" width="10.7967%" height="15" fill="rgb(216,154,8)" fg:x="16995" fg:w="5838"/><text x="31.6803%" y="142.50">&lt;module&gt; (&lt;strin..</text></g><g><title>spawn_main (multiprocessing\spawn.py:122) (5,838 samples, 10.80%)</title><rect x="31.4303%" y="148" width="10.7967%" height="15" fill="rgb(244,35,45)" fg:x="16995" fg:w="5838"/><text x="31.6803%" y="158.50">spawn_main (mult..</text></g><g><title>_main (multiprocessing\spawn.py:135) (5,821 samples, 10.77%)</title><rect x="31.4618%" y="164" width="10.7653%" height="15" fill="rgb(251,115,12)" fg:x="17012" fg:w="5821"/><text x="31.7118%" y="174.50">_main (multiproc..</text></g><g><title>BaseProcess._bootstrap (multiprocessing\process.py:314) (5,821 samples, 10.77%)</title><rect x="31.4618%" y="180" width="10.7653%" height="15" fill="rgb(240,54,50)" fg:x="17012" fg:w="5821"/><text x="31.7118%" y="190.50">BaseProcess._boo..</text></g><g><title>BaseProcess.run (multiprocessing\process.py:108) (5,821 samples, 10.77%)</title><rect x="31.4618%" y="196" width="10.7653%" height="15" fill="rgb(233,84,52)" fg:x="17012" fg:w="5821"/><text x="31.7118%" y="206.50">BaseProcess.run ..</text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:23) (216 samples, 0.40%)</title><rect x="42.2659%" y="244" width="0.3995%" height="15" fill="rgb(207,117,47)" fg:x="22854" fg:w="216"/><text x="42.5159%" y="254.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:27) (86 samples, 0.16%)</title><rect x="42.6653%" y="244" width="0.1590%" height="15" fill="rgb(249,43,39)" fg:x="23070" fg:w="86"/><text x="42.9153%" y="254.50"></text></g><g><title>split (regex\_main.py:333) (85 samples, 0.16%)</title><rect x="42.6672%" y="260" width="0.1572%" height="15" fill="rgb(209,38,44)" fg:x="23071" fg:w="85"/><text x="42.9172%" y="270.50"></text></g><g><title>_compile (regex\_main.py:464) (75 samples, 0.14%)</title><rect x="50.2182%" y="276" width="0.1387%" height="15" fill="rgb(236,212,23)" fg:x="27154" fg:w="75"/><text x="50.4682%" y="286.50"></text></g><g><title>_compile (regex\_main.py:469) (87 samples, 0.16%)</title><rect x="50.3569%" y="276" width="0.1609%" height="15" fill="rgb(242,79,21)" fg:x="27229" fg:w="87"/><text x="50.6069%" y="286.50"></text></g><g><title>finditer (regex\_main.py:355) (306 samples, 0.57%)</title><rect x="50.1720%" y="260" width="0.5659%" height="15" fill="rgb(211,96,35)" fg:x="27129" fg:w="306"/><text x="50.4220%" y="270.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:31) (4,358 samples, 8.06%)</title><rect x="42.8318%" y="244" width="8.0596%" height="15" fill="rgb(253,215,40)" fg:x="23160" fg:w="4358"/><text x="43.0818%" y="254.50">process_chu..</text></g><g><title>finditer (regex\_main.py:356) (83 samples, 0.15%)</title><rect x="50.7379%" y="260" width="0.1535%" height="15" fill="rgb(211,81,21)" fg:x="27435" fg:w="83"/><text x="50.9879%" y="270.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:32) (463 samples, 0.86%)</title><rect x="50.8914%" y="244" width="0.8563%" height="15" fill="rgb(208,190,38)" fg:x="27518" fg:w="463"/><text x="51.1414%" y="254.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:33) (535 samples, 0.99%)</title><rect x="51.7477%" y="244" width="0.9894%" height="15" fill="rgb(235,213,38)" fg:x="27981" fg:w="535"/><text x="51.9977%" y="254.50"></text></g><g><title>process 20172:&quot;&quot;C:\Users\31467\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\python.exe&quot; &quot;-c&quot; &quot;from multiprocessing.spawn import spawn_main (6,388 samples, 11.81%)</title><rect x="42.2270%" y="100" width="11.8139%" height="15" fill="rgb(237,122,38)" fg:x="22833" fg:w="6388"/><text x="42.4770%" y="110.50">process 20172:&quot;&quot;C:..</text></g><g><title> spawn_main(parent_pid=3704, pipe_handle=840)&quot; &quot;--multiprocessing-fork&quot;&quot; (6,388 samples, 11.81%)</title><rect x="42.2270%" y="116" width="11.8139%" height="15" fill="rgb(244,218,35)" fg:x="22833" fg:w="6388"/><text x="42.4770%" y="126.50"> spawn_main(parent..</text></g><g><title>&lt;module&gt; (&lt;string&gt;:1) (6,387 samples, 11.81%)</title><rect x="42.2289%" y="132" width="11.8120%" height="15" fill="rgb(240,68,47)" fg:x="22834" fg:w="6387"/><text x="42.4789%" y="142.50">&lt;module&gt; (&lt;string&gt;..</text></g><g><title>spawn_main (multiprocessing\spawn.py:122) (6,387 samples, 11.81%)</title><rect x="42.2289%" y="148" width="11.8120%" height="15" fill="rgb(210,16,53)" fg:x="22834" fg:w="6387"/><text x="42.4789%" y="158.50">spawn_main (multip..</text></g><g><title>_main (multiprocessing\spawn.py:135) (6,382 samples, 11.80%)</title><rect x="42.2381%" y="164" width="11.8028%" height="15" fill="rgb(235,124,12)" fg:x="22839" fg:w="6382"/><text x="42.4881%" y="174.50">_main (multiproces..</text></g><g><title>BaseProcess._bootstrap (multiprocessing\process.py:314) (6,382 samples, 11.80%)</title><rect x="42.2381%" y="180" width="11.8028%" height="15" fill="rgb(224,169,11)" fg:x="22839" fg:w="6382"/><text x="42.4881%" y="190.50">BaseProcess._boots..</text></g><g><title>BaseProcess.run (multiprocessing\process.py:108) (6,382 samples, 11.80%)</title><rect x="42.2381%" y="196" width="11.8028%" height="15" fill="rgb(250,166,2)" fg:x="22839" fg:w="6382"/><text x="42.4881%" y="206.50">BaseProcess.run (m..</text></g><g><title>_process_worker (concurrent\futures\process.py:258) (6,382 samples, 11.80%)</title><rect x="42.2381%" y="212" width="11.8028%" height="15" fill="rgb(242,216,29)" fg:x="22839" fg:w="6382"/><text x="42.4881%" y="222.50">_process_worker (c..</text></g><g><title>_process_chunk (concurrent\futures\process.py:207) (6,382 samples, 11.80%)</title><rect x="42.2381%" y="228" width="11.8028%" height="15" fill="rgb(230,116,27)" fg:x="22839" fg:w="6382"/><text x="42.4881%" y="238.50">_process_chunk (co..</text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:34) (705 samples, 1.30%)</title><rect x="52.7371%" y="244" width="1.3038%" height="15" fill="rgb(228,99,48)" fg:x="28516" fg:w="705"/><text x="52.9871%" y="254.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:23) (95 samples, 0.18%)</title><rect x="54.0945%" y="244" width="0.1757%" height="15" fill="rgb(253,11,6)" fg:x="29250" fg:w="95"/><text x="54.3445%" y="254.50"></text></g><g><title>_compile (regex\_main.py:469) (64 samples, 0.12%)</title><rect x="61.6659%" y="276" width="0.1184%" height="15" fill="rgb(247,143,39)" fg:x="33344" fg:w="64"/><text x="61.9159%" y="286.50"></text></g><g><title>finditer (regex\_main.py:355) (208 samples, 0.38%)</title><rect x="61.5679%" y="260" width="0.3847%" height="15" fill="rgb(236,97,10)" fg:x="33291" fg:w="208"/><text x="61.8179%" y="270.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:31) (4,184 samples, 7.74%)</title><rect x="54.3719%" y="244" width="7.7378%" height="15" fill="rgb(233,208,19)" fg:x="29400" fg:w="4184"/><text x="54.6219%" y="254.50">process_chu..</text></g><g><title>finditer (regex\_main.py:356) (85 samples, 0.16%)</title><rect x="61.9526%" y="260" width="0.1572%" height="15" fill="rgb(216,164,2)" fg:x="33499" fg:w="85"/><text x="62.2026%" y="270.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:32) (463 samples, 0.86%)</title><rect x="62.1098%" y="244" width="0.8563%" height="15" fill="rgb(220,129,5)" fg:x="33584" fg:w="463"/><text x="62.3598%" y="254.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:33) (495 samples, 0.92%)</title><rect x="62.9660%" y="244" width="0.9154%" height="15" fill="rgb(242,17,10)" fg:x="34047" fg:w="495"/><text x="63.2160%" y="254.50"></text></g><g><title>_process_worker (concurrent\futures\process.py:258) (5,947 samples, 11.00%)</title><rect x="54.0631%" y="212" width="10.9983%" height="15" fill="rgb(242,107,0)" fg:x="29233" fg:w="5947"/><text x="54.3131%" y="222.50">_process_worker ..</text></g><g><title>_process_chunk (concurrent\futures\process.py:207) (5,947 samples, 11.00%)</title><rect x="54.0631%" y="228" width="10.9983%" height="15" fill="rgb(251,28,31)" fg:x="29233" fg:w="5947"/><text x="54.3131%" y="238.50">_process_chunk (..</text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:34) (638 samples, 1.18%)</title><rect x="63.8815%" y="244" width="1.1799%" height="15" fill="rgb(233,223,10)" fg:x="34542" fg:w="638"/><text x="64.1315%" y="254.50"></text></g><g><title>process 27104:&quot;&quot;C:\Users\31467\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\python.exe&quot; &quot;-c&quot; &quot;from multiprocessing.spawn import spawn_main (5,963 samples, 11.03%)</title><rect x="54.0409%" y="100" width="11.0279%" height="15" fill="rgb(215,21,27)" fg:x="29221" fg:w="5963"/><text x="54.2909%" y="110.50">process 27104:&quot;&quot;..</text></g><g><title> spawn_main(parent_pid=3704, pipe_handle=848)&quot; &quot;--multiprocessing-fork&quot;&quot; (5,963 samples, 11.03%)</title><rect x="54.0409%" y="116" width="11.0279%" height="15" fill="rgb(232,23,21)" fg:x="29221" fg:w="5963"/><text x="54.2909%" y="126.50"> spawn_main(pare..</text></g><g><title>&lt;module&gt; (&lt;string&gt;:1) (5,963 samples, 11.03%)</title><rect x="54.0409%" y="132" width="11.0279%" height="15" fill="rgb(244,5,23)" fg:x="29221" fg:w="5963"/><text x="54.2909%" y="142.50">&lt;module&gt; (&lt;strin..</text></g><g><title>spawn_main (multiprocessing\spawn.py:122) (5,963 samples, 11.03%)</title><rect x="54.0409%" y="148" width="11.0279%" height="15" fill="rgb(226,81,46)" fg:x="29221" fg:w="5963"/><text x="54.2909%" y="158.50">spawn_main (mult..</text></g><g><title>_main (multiprocessing\spawn.py:135) (5,951 samples, 11.01%)</title><rect x="54.0631%" y="164" width="11.0057%" height="15" fill="rgb(247,70,30)" fg:x="29233" fg:w="5951"/><text x="54.3131%" y="174.50">_main (multiproc..</text></g><g><title>BaseProcess._bootstrap (multiprocessing\process.py:314) (5,951 samples, 11.01%)</title><rect x="54.0631%" y="180" width="11.0057%" height="15" fill="rgb(212,68,19)" fg:x="29233" fg:w="5951"/><text x="54.3131%" y="190.50">BaseProcess._boo..</text></g><g><title>BaseProcess.run (multiprocessing\process.py:108) (5,951 samples, 11.01%)</title><rect x="54.0631%" y="196" width="11.0057%" height="15" fill="rgb(240,187,13)" fg:x="29233" fg:w="5951"/><text x="54.3131%" y="206.50">BaseProcess.run ..</text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:23) (114 samples, 0.21%)</title><rect x="65.1372%" y="244" width="0.2108%" height="15" fill="rgb(223,113,26)" fg:x="35221" fg:w="114"/><text x="65.3872%" y="254.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:27) (94 samples, 0.17%)</title><rect x="65.3481%" y="244" width="0.1738%" height="15" fill="rgb(206,192,2)" fg:x="35335" fg:w="94"/><text x="65.5981%" y="254.50"></text></g><g><title>split (regex\_main.py:333) (94 samples, 0.17%)</title><rect x="65.3481%" y="260" width="0.1738%" height="15" fill="rgb(241,108,4)" fg:x="35335" fg:w="94"/><text x="65.5981%" y="270.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:30) (70 samples, 0.13%)</title><rect x="65.5219%" y="244" width="0.1295%" height="15" fill="rgb(247,173,49)" fg:x="35429" fg:w="70"/><text x="65.7719%" y="254.50"></text></g><g><title>_compile (regex\_main.py:469) (59 samples, 0.11%)</title><rect x="73.0877%" y="276" width="0.1091%" height="15" fill="rgb(224,114,35)" fg:x="39520" fg:w="59"/><text x="73.3377%" y="286.50"></text></g><g><title>finditer (regex\_main.py:355) (210 samples, 0.39%)</title><rect x="72.9879%" y="260" width="0.3884%" height="15" fill="rgb(245,159,27)" fg:x="39466" fg:w="210"/><text x="73.2379%" y="270.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:31) (4,264 samples, 7.89%)</title><rect x="65.6514%" y="244" width="7.8858%" height="15" fill="rgb(245,172,44)" fg:x="35499" fg:w="4264"/><text x="65.9014%" y="254.50">process_chu..</text></g><g><title>finditer (regex\_main.py:356) (87 samples, 0.16%)</title><rect x="73.3762%" y="260" width="0.1609%" height="15" fill="rgb(236,23,11)" fg:x="39676" fg:w="87"/><text x="73.6262%" y="270.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:32) (417 samples, 0.77%)</title><rect x="73.5371%" y="244" width="0.7712%" height="15" fill="rgb(205,117,38)" fg:x="39763" fg:w="417"/><text x="73.7871%" y="254.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:33) (483 samples, 0.89%)</title><rect x="74.3083%" y="244" width="0.8933%" height="15" fill="rgb(237,72,25)" fg:x="40180" fg:w="483"/><text x="74.5583%" y="254.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:34) (665 samples, 1.23%)</title><rect x="75.2016%" y="244" width="1.2298%" height="15" fill="rgb(244,70,9)" fg:x="40663" fg:w="665"/><text x="75.4516%" y="254.50"></text></g><g><title>_process_worker (concurrent\futures\process.py:258) (6,127 samples, 11.33%)</title><rect x="65.1021%" y="212" width="11.3312%" height="15" fill="rgb(217,125,39)" fg:x="35202" fg:w="6127"/><text x="65.3521%" y="222.50">_process_worker (..</text></g><g><title>_process_chunk (concurrent\futures\process.py:207) (6,127 samples, 11.33%)</title><rect x="65.1021%" y="228" width="11.3312%" height="15" fill="rgb(235,36,10)" fg:x="35202" fg:w="6127"/><text x="65.3521%" y="238.50">_process_chunk (c..</text></g><g><title>process 27420:&quot;&quot;C:\Users\31467\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\python.exe&quot; &quot;-c&quot; &quot;from multiprocessing.spawn import spawn_main (6,146 samples, 11.37%)</title><rect x="65.0688%" y="100" width="11.3663%" height="15" fill="rgb(251,123,47)" fg:x="35184" fg:w="6146"/><text x="65.3188%" y="110.50">process 27420:&quot;&quot;C..</text></g><g><title> spawn_main(parent_pid=3704, pipe_handle=1000)&quot; &quot;--multiprocessing-fork&quot;&quot; (6,146 samples, 11.37%)</title><rect x="65.0688%" y="116" width="11.3663%" height="15" fill="rgb(221,13,13)" fg:x="35184" fg:w="6146"/><text x="65.3188%" y="126.50"> spawn_main(paren..</text></g><g><title>&lt;module&gt; (&lt;string&gt;:1) (6,145 samples, 11.36%)</title><rect x="65.0706%" y="132" width="11.3645%" height="15" fill="rgb(238,131,9)" fg:x="35185" fg:w="6145"/><text x="65.3206%" y="142.50">&lt;module&gt; (&lt;string..</text></g><g><title>spawn_main (multiprocessing\spawn.py:122) (6,145 samples, 11.36%)</title><rect x="65.0706%" y="148" width="11.3645%" height="15" fill="rgb(211,50,8)" fg:x="35185" fg:w="6145"/><text x="65.3206%" y="158.50">spawn_main (multi..</text></g><g><title>_main (multiprocessing\spawn.py:135) (6,128 samples, 11.33%)</title><rect x="65.1021%" y="164" width="11.3330%" height="15" fill="rgb(245,182,24)" fg:x="35202" fg:w="6128"/><text x="65.3521%" y="174.50">_main (multiproce..</text></g><g><title>BaseProcess._bootstrap (multiprocessing\process.py:314) (6,128 samples, 11.33%)</title><rect x="65.1021%" y="180" width="11.3330%" height="15" fill="rgb(242,14,37)" fg:x="35202" fg:w="6128"/><text x="65.3521%" y="190.50">BaseProcess._boot..</text></g><g><title>BaseProcess.run (multiprocessing\process.py:108) (6,128 samples, 11.33%)</title><rect x="65.1021%" y="196" width="11.3330%" height="15" fill="rgb(246,228,12)" fg:x="35202" fg:w="6128"/><text x="65.3521%" y="206.50">BaseProcess.run (..</text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:23) (113 samples, 0.21%)</title><rect x="76.5294%" y="244" width="0.2090%" height="15" fill="rgb(213,55,15)" fg:x="41381" fg:w="113"/><text x="76.7794%" y="254.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:27) (99 samples, 0.18%)</title><rect x="76.7384%" y="244" width="0.1831%" height="15" fill="rgb(209,9,3)" fg:x="41494" fg:w="99"/><text x="76.9884%" y="254.50"></text></g><g><title>split (regex\_main.py:333) (99 samples, 0.18%)</title><rect x="76.7384%" y="260" width="0.1831%" height="15" fill="rgb(230,59,30)" fg:x="41494" fg:w="99"/><text x="76.9884%" y="270.50"></text></g><g><title>_compile (regex\_main.py:464) (70 samples, 0.13%)</title><rect x="84.2192%" y="276" width="0.1295%" height="15" fill="rgb(209,121,21)" fg:x="45539" fg:w="70"/><text x="84.4692%" y="286.50"></text></g><g><title>_compile (regex\_main.py:469) (74 samples, 0.14%)</title><rect x="84.3486%" y="276" width="0.1369%" height="15" fill="rgb(220,109,13)" fg:x="45609" fg:w="74"/><text x="84.5986%" y="286.50"></text></g><g><title>finditer (regex\_main.py:355) (274 samples, 0.51%)</title><rect x="84.1693%" y="260" width="0.5067%" height="15" fill="rgb(232,18,1)" fg:x="45512" fg:w="274"/><text x="84.4193%" y="270.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:31) (4,293 samples, 7.94%)</title><rect x="76.9271%" y="244" width="7.9394%" height="15" fill="rgb(215,41,42)" fg:x="41596" fg:w="4293"/><text x="77.1771%" y="254.50">process_chu..</text></g><g><title>finditer (regex\_main.py:356) (103 samples, 0.19%)</title><rect x="84.6760%" y="260" width="0.1905%" height="15" fill="rgb(224,123,36)" fg:x="45786" fg:w="103"/><text x="84.9260%" y="270.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:32) (489 samples, 0.90%)</title><rect x="84.8665%" y="244" width="0.9043%" height="15" fill="rgb(240,125,3)" fg:x="45889" fg:w="489"/><text x="85.1165%" y="254.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:33) (532 samples, 0.98%)</title><rect x="85.7708%" y="244" width="0.9839%" height="15" fill="rgb(205,98,50)" fg:x="46378" fg:w="532"/><text x="86.0208%" y="254.50"></text></g><g><title>_process_worker (concurrent\futures\process.py:258) (6,306 samples, 11.66%)</title><rect x="76.4906%" y="212" width="11.6622%" height="15" fill="rgb(205,185,37)" fg:x="41360" fg:w="6306"/><text x="76.7406%" y="222.50">_process_worker (..</text></g><g><title>_process_chunk (concurrent\futures\process.py:207) (6,306 samples, 11.66%)</title><rect x="76.4906%" y="228" width="11.6622%" height="15" fill="rgb(238,207,15)" fg:x="41360" fg:w="6306"/><text x="76.7406%" y="238.50">_process_chunk (c..</text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:34) (756 samples, 1.40%)</title><rect x="86.7547%" y="244" width="1.3981%" height="15" fill="rgb(213,199,42)" fg:x="46910" fg:w="756"/><text x="87.0047%" y="254.50"></text></g><g><title>process 29088:&quot;&quot;C:\Users\31467\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\python.exe&quot; &quot;-c&quot; &quot;from multiprocessing.spawn import spawn_main (6,337 samples, 11.72%)</title><rect x="76.4351%" y="100" width="11.7196%" height="15" fill="rgb(235,201,11)" fg:x="41330" fg:w="6337"/><text x="76.6851%" y="110.50">process 29088:&quot;&quot;C..</text></g><g><title> spawn_main(parent_pid=3704, pipe_handle=836)&quot; &quot;--multiprocessing-fork&quot;&quot; (6,337 samples, 11.72%)</title><rect x="76.4351%" y="116" width="11.7196%" height="15" fill="rgb(207,46,11)" fg:x="41330" fg:w="6337"/><text x="76.6851%" y="126.50"> spawn_main(paren..</text></g><g><title>&lt;module&gt; (&lt;string&gt;:1) (6,337 samples, 11.72%)</title><rect x="76.4351%" y="132" width="11.7196%" height="15" fill="rgb(241,35,35)" fg:x="41330" fg:w="6337"/><text x="76.6851%" y="142.50">&lt;module&gt; (&lt;string..</text></g><g><title>spawn_main (multiprocessing\spawn.py:122) (6,333 samples, 11.71%)</title><rect x="76.4425%" y="148" width="11.7122%" height="15" fill="rgb(243,32,47)" fg:x="41334" fg:w="6333"/><text x="76.6925%" y="158.50">spawn_main (multi..</text></g><g><title>_main (multiprocessing\spawn.py:135) (6,307 samples, 11.66%)</title><rect x="76.4906%" y="164" width="11.6641%" height="15" fill="rgb(247,202,23)" fg:x="41360" fg:w="6307"/><text x="76.7406%" y="174.50">_main (multiproce..</text></g><g><title>BaseProcess._bootstrap (multiprocessing\process.py:314) (6,307 samples, 11.66%)</title><rect x="76.4906%" y="180" width="11.6641%" height="15" fill="rgb(219,102,11)" fg:x="41360" fg:w="6307"/><text x="76.7406%" y="190.50">BaseProcess._boot..</text></g><g><title>BaseProcess.run (multiprocessing\process.py:108) (6,307 samples, 11.66%)</title><rect x="76.4906%" y="196" width="11.6641%" height="15" fill="rgb(243,110,44)" fg:x="41360" fg:w="6307"/><text x="76.7406%" y="206.50">BaseProcess.run (..</text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:23) (240 samples, 0.44%)</title><rect x="88.2453%" y="244" width="0.4439%" height="15" fill="rgb(222,74,54)" fg:x="47716" fg:w="240"/><text x="88.4953%" y="254.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:27) (87 samples, 0.16%)</title><rect x="88.6892%" y="244" width="0.1609%" height="15" fill="rgb(216,99,12)" fg:x="47956" fg:w="87"/><text x="88.9392%" y="254.50"></text></g><g><title>split (regex\_main.py:333) (86 samples, 0.16%)</title><rect x="88.6910%" y="260" width="0.1590%" height="15" fill="rgb(226,22,26)" fg:x="47957" fg:w="86"/><text x="88.9410%" y="270.50"></text></g><g><title>_compile (regex\_main.py:464) (66 samples, 0.12%)</title><rect x="96.3197%" y="276" width="0.1221%" height="15" fill="rgb(217,163,10)" fg:x="52082" fg:w="66"/><text x="96.5697%" y="286.50"></text></g><g><title>_compile (regex\_main.py:469) (63 samples, 0.12%)</title><rect x="96.4418%" y="276" width="0.1165%" height="15" fill="rgb(213,25,53)" fg:x="52148" fg:w="63"/><text x="96.6918%" y="286.50"></text></g><g><title>finditer (regex\_main.py:355) (253 samples, 0.47%)</title><rect x="96.2901%" y="260" width="0.4679%" height="15" fill="rgb(252,105,26)" fg:x="52066" fg:w="253"/><text x="96.5401%" y="270.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:31) (4,378 samples, 8.10%)</title><rect x="88.8538%" y="244" width="8.0966%" height="15" fill="rgb(220,39,43)" fg:x="48045" fg:w="4378"/><text x="89.1038%" y="254.50">process_chu..</text></g><g><title>finditer (regex\_main.py:356) (104 samples, 0.19%)</title><rect x="96.7580%" y="260" width="0.1923%" height="15" fill="rgb(229,68,48)" fg:x="52319" fg:w="104"/><text x="97.0080%" y="270.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:32) (435 samples, 0.80%)</title><rect x="96.9504%" y="244" width="0.8045%" height="15" fill="rgb(252,8,32)" fg:x="52423" fg:w="435"/><text x="97.2004%" y="254.50"></text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:33) (527 samples, 0.97%)</title><rect x="97.7548%" y="244" width="0.9746%" height="15" fill="rgb(223,20,43)" fg:x="52858" fg:w="527"/><text x="98.0048%" y="254.50"></text></g><g><title>all (54,072 samples, 100%)</title><rect x="0.0000%" y="52" width="100.0000%" height="15" fill="rgb(229,81,49)" fg:x="0" fg:w="54072"/><text x="0.2500%" y="62.50"></text></g><g><title>process 37592:&quot;&quot;.venv\Scripts\python.exe&quot; -m cs336_basics.bpe_tokenize&quot; (54,072 samples, 100.00%)</title><rect x="0.0000%" y="68" width="100.0000%" height="15" fill="rgb(236,28,36)" fg:x="0" fg:w="54072"/><text x="0.2500%" y="78.50">process 37592:&quot;&quot;.venv\Scripts\python.exe&quot; -m cs336_basics.bpe_tokenize&quot;</text></g><g><title>process 3704:&quot;&quot;C:\Users\31467\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\python.exe&quot; -m cs336_basics.bpe_tokenize&quot; (54,072 samples, 100.00%)</title><rect x="0.0000%" y="84" width="100.0000%" height="15" fill="rgb(249,185,26)" fg:x="0" fg:w="54072"/><text x="0.2500%" y="94.50">process 3704:&quot;&quot;C:\Users\31467\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\python.exe&quot; -m cs336_basics.bpe_tokenize&quot;</text></g><g><title>process 29240:&quot;&quot;C:\Users\31467\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\python.exe&quot; &quot;-c&quot; &quot;from multiprocessing.spawn import spawn_main (6,405 samples, 11.85%)</title><rect x="88.1547%" y="100" width="11.8453%" height="15" fill="rgb(249,174,33)" fg:x="47667" fg:w="6405"/><text x="88.4047%" y="110.50">process 29240:&quot;&quot;C:..</text></g><g><title> spawn_main(parent_pid=3704, pipe_handle=608)&quot; &quot;--multiprocessing-fork&quot;&quot; (6,405 samples, 11.85%)</title><rect x="88.1547%" y="116" width="11.8453%" height="15" fill="rgb(233,201,37)" fg:x="47667" fg:w="6405"/><text x="88.4047%" y="126.50"> spawn_main(parent..</text></g><g><title>&lt;module&gt; (&lt;string&gt;:1) (6,404 samples, 11.84%)</title><rect x="88.1565%" y="132" width="11.8435%" height="15" fill="rgb(221,78,26)" fg:x="47668" fg:w="6404"/><text x="88.4065%" y="142.50">&lt;module&gt; (&lt;string&gt;..</text></g><g><title>spawn_main (multiprocessing\spawn.py:122) (6,401 samples, 11.84%)</title><rect x="88.1621%" y="148" width="11.8379%" height="15" fill="rgb(250,127,30)" fg:x="47671" fg:w="6401"/><text x="88.4121%" y="158.50">spawn_main (multip..</text></g><g><title>_main (multiprocessing\spawn.py:135) (6,375 samples, 11.79%)</title><rect x="88.2102%" y="164" width="11.7898%" height="15" fill="rgb(230,49,44)" fg:x="47697" fg:w="6375"/><text x="88.4602%" y="174.50">_main (multiproce..</text></g><g><title>BaseProcess._bootstrap (multiprocessing\process.py:314) (6,375 samples, 11.79%)</title><rect x="88.2102%" y="180" width="11.7898%" height="15" fill="rgb(229,67,23)" fg:x="47697" fg:w="6375"/><text x="88.4602%" y="190.50">BaseProcess._boot..</text></g><g><title>BaseProcess.run (multiprocessing\process.py:108) (6,375 samples, 11.79%)</title><rect x="88.2102%" y="196" width="11.7898%" height="15" fill="rgb(249,83,47)" fg:x="47697" fg:w="6375"/><text x="88.4602%" y="206.50">BaseProcess.run (..</text></g><g><title>_process_worker (concurrent\futures\process.py:258) (6,375 samples, 11.79%)</title><rect x="88.2102%" y="212" width="11.7898%" height="15" fill="rgb(215,43,3)" fg:x="47697" fg:w="6375"/><text x="88.4602%" y="222.50">_process_worker (..</text></g><g><title>_process_chunk (concurrent\futures\process.py:207) (6,375 samples, 11.79%)</title><rect x="88.2102%" y="228" width="11.7898%" height="15" fill="rgb(238,154,13)" fg:x="47697" fg:w="6375"/><text x="88.4602%" y="238.50">_process_chunk (c..</text></g><g><title>process_chunk (cs336_basics\bpe_tokenize.py:34) (687 samples, 1.27%)</title><rect x="98.7295%" y="244" width="1.2705%" height="15" fill="rgb(219,56,2)" fg:x="53385" fg:w="687"/><text x="98.9795%" y="254.50"></text></g></svg></svg>
