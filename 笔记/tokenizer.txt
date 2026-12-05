@@ -1,0 +1,22 @@
+BPE Tokenizer 笔记
+
+包含 词汇表(为 dict[int, bytes]，每个序号会映射对应的bytes)，
+merges(tuple[bytes, bytes], 两个bytes合并为1个bytes)
+1. BPE 训练算法: 
+构造一个 [0-255] 的初始字典，首先把数据集分成若干个chunk(因为数据集很大，
+切成chunk后，在每个chunk上进行操作减小内存)，对每个chunk进行预分词，预分词是按照PAT(GPT2里面的分词做法，具体...)
+。预分词后，对于每一个单独的 str，把这个str转换成list of bytes，统计bytes对的频率，
+bytes对的频率最高的，就合并(若最高频率有多个，就按照字典序).
+直到达到最大合并次数或者已无法合并。
+最终得到词汇表和merges，bpe训练算法结束
+
+
+2. Tokenizer encode:
+对于输入的数据，数据量大的情况，仍然采用分成多个chunk的策略，然后对
+每个 chunk 预分词。对于每个单独的str，把str转换成 list of bytes，
+对于每个bytes对，按照merges中的合并顺序去进行合并(跨 str 的bytes不用合并)，直到无法合并。
+最后返回list of int，encode结束
+
+3. Tokenizer decode：
+对于输入的 list of int，把他们全部转换成bytes拼接成一个bytes，
+然后直接用bytes.decode()即可转换成原始数据

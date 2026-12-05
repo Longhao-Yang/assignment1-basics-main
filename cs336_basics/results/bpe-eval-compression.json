@@ -1,0 +1,37 @@
+{
+  "config": {
+    "num_docs_per_dataset": 10,
+    "pool_size": 1000,
+    "seed": 42,
+    "tinystories_dataset": "data/TinyStoriesV2-GPT4-valid.txt",
+    "owt_dataset": "data/owt_valid.txt.gz",
+    "tinystories_vocab_size": 10000,
+    "owt_vocab_size": 32000
+  },
+  "evaluations": {
+    "tinystories_10k_on_tinystories": {
+      "num_docs": 10,
+      "total_bytes": 8363,
+      "total_tokens": 2019,
+      "bytes_per_token": 4.1421
+    },
+    "owt_32k_on_owt": {
+      "num_docs": 10,
+      "total_bytes": 24273,
+      "total_tokens": 5335,
+      "bytes_per_token": 4.5498
+    },
+    "tinystories_10k_on_owt": {
+      "num_docs": 10,
+      "total_bytes": 24273,
+      "total_tokens": 7527,
+      "bytes_per_token": 3.2248
+    },
+    "owt_32k_on_tinystories": {
+      "num_docs": 10,
+      "total_bytes": 8363,
+      "total_tokens": 2072,
+      "bytes_per_token": 4.0362
+    }
+  }
+}

@@ -2,8 +2,9 @@
   "input_path": "data/TinyStoriesV2-GPT4-train.txt",
   "vocab_size": 10000,
   "num_merges": 9743,
-  "training_time_seconds": 81.9,
-  "peak_memory_gb": 7.96,
+  "training_time_seconds": 56.55,
+  "peak_memory_gb": 0.51,
+  "ckpt_path": "/mnt/d/大模型/assignment1-basics-main/cs336_basics/bpe_ckpt/tinystories_data.pkl",
   "longest_token": {
     "id": 7159,
     "byte_length": 15,

@@ -10,6 +10,7 @@ import time
 import psutil
 import heapq
 import threading
+import argparse
 from dataclasses import dataclass, field
 
 PAT = re.compile(r"""'(?:[sdmt]|ll|ve|re)| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+""")
@@ -156,24 +157,26 @@ def train_bpe(
                 if score > 0:
                     heapq.heappush(heap, HeapItem(i, bytes_pair_count[i]))
         voc[now_cnt + 1] = "<|endoftext|>".encode()
-        
-        # 获取当前 Python 文件所在目录
-        current_dir = Path(__file__).resolve().parent
-
-        # 构建保存路径
-        save_path = current_dir / "bpe_ckpt" / "owt_data.pkl"
-
-        # 如果目录不存在，自动创建
-        save_path.parent.mkdir(parents=True, exist_ok=True)
-
-        with open(save_path, "wb") as f:
-            pickle.dump((voc, merges), f, protocol=pickle.HIGHEST_PROTOCOL)
-        
-        
+               
         return (voc, merges)                
                 
         
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Train a BPE tokenizer")
+    parser.add_argument("--input_path",type=str, required=True, help="训练数据集路径，例如 data/TinyStoriesV2-GPT4-train.txt")
+    parser.add_argument("--vocab_size", type=int, required=True, help="词表大小，例如 10000 或 32000")
+    parser.add_argument("--special_tokens", nargs="+", default=["<|endoftext|>"], help="特殊 token 列表")
+    parser.add_argument("--name", type=str, default=None, help="保存文件名前缀（默认使用数据集文件名）")
+    parser.add_argument("--ckpt_path", type=str, default=None, help="模型权重保存路径（可选）")
+    parser.add_argument("--log_path", type=str, default=None, help="训练日志保存路径（可选）")
+    args = parser.parse_args()
+
+    exp_name = args.name or Path(args.input_path).stem
+    base_dir = Path(__file__).resolve().parent
+    ckpt_path = Path(args.ckpt_path) if args.ckpt_path else base_dir / "bpe_ckpt" / f"{exp_name}_data.pkl"
+    log_path = Path(args.log_path) if args.log_path else base_dir / "results" / f"bpetraining-{exp_name}-logs.json"
+    
+    
     process = psutil.Process(os.getpid())
     stop_event = threading.Event()
     peak_memory = [0]
@@ -204,14 +207,19 @@ if __name__ == "__main__":
 
 
     voc, merges = train_bpe(
-        "data/owt_train.txt",
-        32000,
-        special_tokens=["<|endoftext|>"]
+        args.input_path,
+        args.vocab_size,
+        special_tokens=args.special_tokens,
     )
 
     elapsed = time.perf_counter() - start_time
     stop_event.set()
     monitor.join()
+    
+    ckpt_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(ckpt_path, "wb") as f:
+        pickle.dump((voc, merges), f, protocol=pickle.HIGHEST_PROTOCOL)
+    print(f"Saved checkpoint to: {ckpt_path}")    
 
     print("bpe training: ")
     print(f"Training time: {elapsed:.2f} seconds")
@@ -230,15 +238,15 @@ if __name__ == "__main__":
         f"len={len(longest_token)} bytes, "
         f"bytes={longest_token!r}, str={longest_token_str!r}"
     )
-    # 2. 把结果保存到 cs336_basics/results/bpe-logs.json
-    log_path = Path(__file__).resolve().parent / "results" / "bpetraining-owt-logs.json"
+
     log_path.parent.mkdir(parents=True, exist_ok=True)
     result = {
-        "input_path": "data/owt_train.txt",
+        "input_path": args.input_path,
         "vocab_size": len(voc),
         "num_merges": len(merges),
         "training_time_seconds": round(elapsed, 2),
         "peak_memory_gb": round(peak_memory[0] / 1024**3, 2),
+        "ckpt_path": str(ckpt_path),
         "longest_token": {
             "id": longest_id,
             "byte_length": len(longest_token),
