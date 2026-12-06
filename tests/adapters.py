@@ -28,8 +28,10 @@ def run_linear(
     Returns:
         Float[Tensor, "... d_out"]: The transformed output of your linear module.
     """
-
-    raise NotImplementedError
+    from cs336_basics.linear_layer import Linear
+    linear = Linear(d_in, d_out)
+    linear.load_state_dict({"weight": weights})
+    return linear(in_features)
 
 
 def run_embedding(
@@ -50,8 +52,12 @@ def run_embedding(
     Returns:
         Float[Tensor, "... d_model"]: Batch of embeddings returned by your Embedding layer.
     """
+    from cs336_basics.embedding_layer import Embedding_Layer
+    embed_layer = Embedding_Layer(vocab_size, d_model)
+    embed_layer.load_state_dict({"weight": weights})
+    return embed_layer(token_ids)
 
-    raise NotImplementedError
+    # raise NotImplementedError
 
 
 def run_swiglu(
@@ -378,7 +384,11 @@ def run_rmsnorm(
         Float[Tensor,"... d_model"]: Tensor of with the same shape as `in_features` with the output of running
         RMSNorm of the `in_features`.
     """
-    raise NotImplementedError
+    from cs336_basics.RMSNorm import RMSNorm
+    norm = RMSNorm(d_model, eps)
+    norm.load_state_dict({"weight": weights})
+    return norm(in_features)
+
 
 
 def run_silu(in_features: Float[Tensor, " ..."]) -> Float[Tensor, " ..."]:
