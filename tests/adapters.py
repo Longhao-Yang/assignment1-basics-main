@@ -89,7 +89,12 @@ def run_swiglu(
     # swiglu.w1.weight.data = w1_weight
     # swiglu.w2.weight.data = w2_weight
     # swiglu.w3.weight.data = w3_weight
-    raise NotImplementedError
+    from cs336_basics.swiglu import SwiGLU
+    swiglu = SwiGLU(d_model, d_ff)
+    swiglu.load_state_dict({"w1_weight.weight": w1_weight,
+                            "w2_weight.weight": w2_weight,
+                            "w3_weight.weight": w3_weight})
+    return swiglu(in_features)
 
 
 def run_scaled_dot_product_attention(
@@ -110,7 +115,9 @@ def run_scaled_dot_product_attention(
     Returns:
         Float[Tensor, " ... queries d_v"]: Output of SDPA
     """
-    raise NotImplementedError
+    from cs336_basics.attention import scaled_dot_product_attention
+    return scaled_dot_product_attention(Q, K, V, mask)
+   #  raise NotImplementedError
 
 
 def run_multihead_self_attention(
@@ -144,7 +151,13 @@ def run_multihead_self_attention(
         Float[Tensor, " ... sequence_length d_model"]: Tensor with the output of running your optimized, batched multi-headed attention
         implementation with the given QKV projection weights and input features.
     """
-    raise NotImplementedError
+    from cs336_basics.attention import Multihead_Self_Attention
+    MHA = Multihead_Self_Attention(d_model, num_heads)
+    MHA.load_state_dict({"Q_weight.weight": q_proj_weight,
+                         "K_weight.weight": k_proj_weight,
+                         "V_weight.weight": v_proj_weight,
+                         "O_weight.weight": o_proj_weight})
+    return MHA(in_features)
 
 
 def run_multihead_self_attention_with_rope(
@@ -184,7 +197,15 @@ def run_multihead_self_attention_with_rope(
         Float[Tensor, " ... sequence_length d_model"]: Tensor with the output of running your optimized, batched multi-headed attention
         implementation with the given QKV projection weights and input features.
     """
-    raise NotImplementedError
+    from cs336_basics.attention import Multihead_Self_Attention_With_RoPE
+    
+    MHA = Multihead_Self_Attention_With_RoPE(d_model, num_heads, theta, max_seq_len)
+    MHA.load_state_dict({"Q_weight.weight": q_proj_weight,
+                         "K_weight.weight": k_proj_weight,
+                         "V_weight.weight": v_proj_weight,
+                         "O_weight.weight": o_proj_weight})
+    return MHA(in_features, token_positions)
+
 
 
 def run_rope(
@@ -206,7 +227,10 @@ def run_rope(
     Returns:
         Float[Tensor, " ... sequence_length d_k"]: Tensor with RoPEd input.
     """
-    raise NotImplementedError
+    from cs336_basics.rope import RotaryPositionalEmbedding
+    rope = RotaryPositionalEmbedding(theta, d_k, max_seq_len)
+    return rope(in_query_or_key, token_positions)
+    # raise NotImplementedError
 
 
 def run_transformer_block(
@@ -441,7 +465,9 @@ def run_softmax(in_features: Float[Tensor, " ..."], dim: int) -> Float[Tensor, "
         Float[Tensor, "..."]: Tensor of with the same shape as `in_features` with the output of
         softmax normalizing the specified `dim`.
     """
-    raise NotImplementedError
+    from cs336_basics.softmax import softmax
+    return softmax(in_features, dim)
+    # raise NotImplementedError
 
 
 def run_cross_entropy(
