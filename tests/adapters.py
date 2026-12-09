@@ -1,4 +1,5 @@
 from __future__ import annotations
+from cs336_basics.transformer import Transformer_Block
 
 import os
 from collections.abc import Iterable
@@ -303,7 +304,20 @@ def run_transformer_block(
         Float[Tensor, "batch sequence_length d_model"] Tensor with the output of
         running the Transformer block on the input features while using RoPE.
     """
-    raise NotImplementedError
+    from cs336_basics.transformer import Transformer_Block
+    model = Transformer_Block(d_model, num_heads, d_ff, max_seq_len, theta)
+    model.load_state_dict({"mha.Q_weight.weight": weights["attn.q_proj.weight"],
+                           "mha.K_weight.weight": weights["attn.k_proj.weight"],
+                           "mha.V_weight.weight": weights["attn.v_proj.weight"],
+                           "mha.O_weight.weight": weights["attn.output_proj.weight"],
+                           "norm1.weight": weights["ln1.weight"],
+                           "ffn.w1_weight.weight": weights["ffn.w1.weight"],
+                           "ffn.w2_weight.weight": weights["ffn.w2.weight"],
+                           "ffn.w3_weight.weight": weights["ffn.w3.weight"],
+                           "norm2.weight": weights["ln2.weight"]})
+    
+    return model(in_features)
+    # raise NotImplementedError
 
 
 def run_transformer_lm(
@@ -385,7 +399,25 @@ def run_transformer_lm(
         Float[Tensor, "batch_size sequence_length vocab_size"]: Tensor with the predicted unnormalized
         next-word distribution for each token.
     """
-    raise NotImplementedError
+    from cs336_basics.transformer import Transformer
+    model = Transformer(d_model, num_heads, d_ff, context_length, rope_theta, vocab_size, num_layers)
+    state_dict = {"emb_layer.weight": weights["token_embeddings.weight"],
+                           "last_norm.weight": weights["ln_final.weight"],
+                           "output_head.weight": weights["lm_head.weight"],
+                            }
+    for i in range(num_layers):           
+        state_dict[f"blocks.{i}.mha.Q_weight.weight"] = weights[f"layers.{i}.attn.q_proj.weight"]
+        state_dict[f"blocks.{i}.mha.K_weight.weight"] = weights[f"layers.{i}.attn.k_proj.weight"]
+        state_dict[f"blocks.{i}.mha.V_weight.weight"] = weights[f"layers.{i}.attn.v_proj.weight"]
+        state_dict[f"blocks.{i}.mha.O_weight.weight"] = weights[f"layers.{i}.attn.output_proj.weight"]
+        state_dict[f"blocks.{i}.norm1.weight"] = weights[f"layers.{i}.ln1.weight"]
+        state_dict[f"blocks.{i}.ffn.w1_weight.weight"] = weights[f"layers.{i}.ffn.w1.weight"]
+        state_dict[f"blocks.{i}.ffn.w2_weight.weight"] = weights[f"layers.{i}.ffn.w2.weight"]
+        state_dict[f"blocks.{i}.ffn.w3_weight.weight"] = weights[f"layers.{i}.ffn.w3.weight"]
+        state_dict[f"blocks.{i}.norm2.weight"] = weights[f"layers.{i}.ln2.weight"]     
+    model.load_state_dict(state_dict)
+    return model(in_indices)    
+
 
 
 def run_rmsnorm(
