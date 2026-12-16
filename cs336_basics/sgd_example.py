@@ -1,5 +1,7 @@
 from collections.abc import Callable, Iterable
+from pathlib import Path
 from typing import Optional
+import json
 import torch
 import math
 
@@ -26,12 +28,44 @@ class SGD(torch.optim.Optimizer):
 
         return loss
     
-weights = torch.nn.Parameter(5 * torch.randn((10, 10)))
-opt = SGD([weights], lr=1)
+if __name__ == "__main__":
+    lrs = [1, 1e1, 1e2, 1e3]
+    num_steps = 10
+    seed = 42
+    results: dict[str, dict] = {
+        "config": {
+            "learning_rates": lrs,
+            "num_steps": num_steps,
+            "seed": seed,
+        },
+        "runs": {},
+    }
 
-for t in range(100):
-    opt.zero_grad() # 重置所有可学习参数的梯度。
-    loss = (weights**2).mean() # 计算标量损失值。
-    print(loss.cpu().item())
-    loss.backward() # 运行反向传播，计算梯度。
-    opt.step() # 运行优化器单步更新。
+    for lr in lrs:
+        torch.manual_seed(seed)
+        weights = torch.nn.Parameter(5 * torch.randn((10, 10)))
+        opt = SGD([weights], lr=lr)
+        losses: list[float] = []
+
+        print(f"=== lr={lr} ===")
+        for t in range(num_steps):
+            opt.zero_grad()  # 重置所有可学习参数的梯度。
+            loss = (weights**2).mean()  # 计算标量损失值。
+            loss_val = loss.cpu().item()
+            losses.append(loss_val)
+            print(f"  step {t}: loss={loss_val:.6f}")
+            loss.backward()  # 运行反向传播，计算梯度。
+            opt.step()  # 运行优化器单步更新。
+
+        results["runs"][str(lr)] = {
+            "lr": lr,
+            "losses": losses,
+            "initial_loss": losses[0],
+            "final_loss": losses[-1],
+        }
+
+    save_path = Path(__file__).resolve().parent / "results" / "sgd_example_lr_tuning.json"
+    save_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(save_path, "w", encoding="utf-8") as f:
+        json.dump(results, f, indent=2, ensure_ascii=False)
+    print(f"\nSaved results to: {save_path}")
