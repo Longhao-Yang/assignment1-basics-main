@@ -22,7 +22,8 @@ class Transformer_Block(torch.nn.Module):
         
     def forward(self, x):
         # batch sequence
-        token_positions = torch.arange(x.size(1), dtype = torch.long).repeat(x.size(0), 1)
+        token_positions = torch.arange(x.size(1), dtype = torch.long, device = x.device).repeat(x.size(0), 1)
+        token_positions.unsqueeze_(-2)
         x = x + self.mha(self.norm1(x), token_positions)
         x = x + self.ffn(self.norm2(x))
         return x

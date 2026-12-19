@@ -25,20 +25,28 @@ class AdamW(torch.optim.Optimizer):
                 if p.grad is None:
                     continue
                 state = self.state[p] # 参数p的状态字典
-                g = p.grad.data # 梯度
-                g_2 = g ** 2
-                m = state.get("m", torch.zeros_like(g))
-                m = beta1 * m + (1 - beta1) * g
-                v = state.get("v", torch.zeros_like(g_2))
-                v = beta2 * v + (1 - beta2) * g_2 
                 
-                t = state.get("t", 1)
-                lr_t = lr * math.sqrt(1 - beta2 ** t) / (1 - beta1 ** t)               
-                p.data = p.data - lr * weight_decay * p.data - lr_t * m / (torch.sqrt(v) + eps)
+                if len(state) == 0:
+                    state["m"] = torch.zeros_like(p)
+                    state["v"] = torch.zeros_like(p)
+                    state["t"] = 1
+                    
+                
+                g = p.grad.data # 梯度
+                state["m"].mul_(beta1)
+                state["m"].add_(g, alpha = 1 - beta1)
+                
+                
+                state["v"].mul_(beta2)
+                state["v"].addcmul_(g, g, value = 1 - beta2)            
 
-                self.state[p]["m"] = m
-                self.state[p]["v"] = v
-                self.state[p]["t"] = t + 1
+                lr_t = lr * math.sqrt(1 - beta2 ** state["t"]) / (1 - beta1 ** state["t"])               
+
+                p.data.mul_(1 - lr * weight_decay) 
+                p.data.addcdiv_(state["m"], torch.sqrt(state["v"]) + eps, value = -lr_t)
+
+
+                state["t"] += 1
 
         return loss
         

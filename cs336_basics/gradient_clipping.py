@@ -1,5 +1,5 @@
 import torch
-import math
+
 from collections.abc import Iterable
 
 def gradient_clipping(parameters: Iterable[torch.nn.Parameter], max_l2_norm: float):
@@ -8,7 +8,7 @@ def gradient_clipping(parameters: Iterable[torch.nn.Parameter], max_l2_norm: flo
     norm_val = 0
     for grad in grads:
         norm_val += torch.sum(grad ** 2)
-    norm_val = math.sqrt(norm_val)
+    norm_val = torch.sqrt(norm_val)
     if norm_val >= max_l2_norm:
         for grad in grads:
             if grad is not None:

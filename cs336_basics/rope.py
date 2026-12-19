@@ -5,7 +5,7 @@ class RotaryPositionalEmbedding(torch.nn.Module):
     def __init__(self, theta: float, d_k: int, max_seq_len: int, device=None):
         super().__init__()
         positions = torch.arange(max_seq_len, device = device)
-        inv_freq = 1 / (theta ** (torch.arange(0, d_k, 2) / d_k))
+        inv_freq = 1 / (theta ** (torch.arange(0, d_k, 2, device = device) / d_k))
         angles = torch.outer(positions, inv_freq)
         self.register_buffer(name = "sin_cached", tensor = angles.sin(), persistent=False)
         self.register_buffer(name = "cos_cached", tensor = angles.cos(), persistent=False)

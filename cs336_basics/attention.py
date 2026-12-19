@@ -34,7 +34,7 @@ class Multihead_Self_Attention(torch.nn.Module):
         V = rearrange(V, "... seq (heads d_sub) -> ... heads seq d_sub", heads = self.num_heads)
         
        
-        mask = torch.tril(torch.ones(num, num, dtype = torch.bool))
+        mask = torch.tril(torch.ones(num, num, dtype = torch.bool, device = x.device))
         ret = scaled_dot_product_attention(Q, K, V, mask)
         ret = rearrange(ret, "... heads seq d_sub -> ... seq (heads d_sub)")
         return self.O_weight(ret)
@@ -65,7 +65,7 @@ class Multihead_Self_Attention_With_RoPE(torch.nn.Module):
         Q = self.rope(Q, token_positions)
         K = self.rope(K, token_positions)        
        
-        mask = torch.tril(torch.ones(num, num, dtype = torch.bool))
+        mask = torch.tril(torch.ones(num, num, dtype = torch.bool, device = x.device))
         ret = scaled_dot_product_attention(Q, K, V, mask)
         ret = rearrange(ret, "... heads seq d_sub -> ... seq (heads d_sub)")
         return self.O_weight(ret)
